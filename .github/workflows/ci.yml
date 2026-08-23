@@ -1,0 +1,54 @@
+name: CI Pipeline & Production Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Run Test Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r Backend/requirements-dev.txt
+          pip install pytest alembic "psycopg[binary]"
+
+      - name: Run Test Suite
+        env:
+          FLASK_TESTING: "1"
+          DATABASE_URL: "sqlite+pysqlite:///:memory:"
+          SECRET_KEY: "test-secret-key"
+          ADMIN_EMAIL: "admin@test.local"
+          ADMIN_PASSWORD: "test-admin-password"
+        run: |
+          python -m pytest Backend/tests -v
+
+  docker-build:
+    name: Build & Verify Docker Image
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker Image
+        run: |
+          docker build -t citizen-grievance-system:latest .

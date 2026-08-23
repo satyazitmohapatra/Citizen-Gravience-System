@@ -1,81 +1,92 @@
-# app.py (FINAL, CORRECTED, AND INTEGRATED)
+# app.py - Citizen Grievance System (Production Hardened)
+from __future__ import annotations
+
+import logging
 import os
 import random
-import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import matplotlib
 import pandas as pd
 from dotenv import load_dotenv
-from flask import (Flask, flash, redirect, render_template, request,
-                   send_from_directory, session, url_for, jsonify)
+from flask import (Flask, flash, jsonify, make_response, redirect,
+                   render_template, request, send_from_directory, session,
+                   url_for)
 from sqlalchemy.exc import IntegrityError
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
 
-# Use non-interactive backend for servers
+# Use non-interactive backend for matplotlib server generation
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-# --- 1. Import your new modular Blueprints ---
+import sys
+
+# Ensure backend directory is in sys.path
+_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _CURRENT_DIR not in sys.path:
+    sys.path.insert(0, _CURRENT_DIR)
+
+# --- Config and Persistence ---
+from config import Config, get_config
+from database import (authenticate_user, configure_database, create_user,
+                      get_all_complaints, get_complaint_by_id, get_db_connection,
+                      get_db_df, get_user_complaints, update_complaint_details,
+                      update_complaint_proof, update_complaint_status)
+from piu import generate_odisha_heatmap, generate_charts
+from storage.local_storage import LocalStorageProvider
+
+# --- Modular Blueprints ---
 from chatbot import chat_bp
 from uploads import upload_bp
 from features import api_bp, admin_features_bp
-
-from flask import Blueprint, jsonify
 from admin_chatbot import get_chatbot_response
-# --- 2. Import the database functions from database.py ---
-from database import (authenticate_user, configure_database, create_user,
-                      get_all_complaints, get_complaint_by_id, get_db_connection,
-                      get_db_df, get_user_complaints, update_complaint_status)
-from piu import generate_odisha_heatmap
 
-# ==================== APP SETUP ====================
+# Configure Logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("citizen_grievance")
+
+# Load environment variables
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
-FRONTEND_DIR = os.path.join(PROJECT_ROOT, "Frontend")
-STATIC_DIR = os.path.join(FRONTEND_DIR, "static")
-TEMPLATES_DIR = os.path.join(FRONTEND_DIR, "templates")
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
+load_dotenv(os.path.join(BASE_DIR, ".env"), override=False)
 
-# Load local development values only. Azure supplies the same values as App
-# Service settings; no credentials are embedded in source code.
-load_dotenv(os.path.join(BASE_DIR, ".env"))
+# Determine config profile
+config_class = get_config()
 
 app = Flask(
     __name__,
-    template_folder=TEMPLATES_DIR,
-    static_folder=STATIC_DIR,
+    template_folder=config_class.TEMPLATES_DIR,
+    static_folder=config_class.STATIC_DIR,
     static_url_path="/static",
 )
-app.config["TESTING"] = os.getenv("FLASK_TESTING", "").lower() in {"1", "true", "yes"}
-app.secret_key = os.getenv("SECRET_KEY")
-if not app.secret_key:
-    raise RuntimeError("SECRET_KEY must be set.")
-app.config['PER_PAGE'] = 10
+app.config.from_object(config_class)
+if hasattr(config_class, "init_app"):
+    config_class.init_app(app)
+
+# Ensure upload folders exist
+for folder_key in ("UPLOAD_FOLDER", "ADMIN_PROOF_FOLDER", "CHART_FOLDER", "PROFILE_PHOTOS_FOLDER"):
+    folder_path = app.config.get(folder_key)
+    if folder_path:
+        os.makedirs(folder_path, exist_ok=True)
+
+# Initialize storage provider
+storage_provider = LocalStorageProvider(base_directory=app.config["STATIC_DIR"])
+
+# Initialize Database
 configure_database(app)
 
-chatbot_bp = Blueprint('chatbot_bp', __name__)
 
-# --- File Upload Config ---
-UPLOAD_FOLDER = os.path.join(STATIC_DIR, "uploads")
-ADMIN_PROOF_FOLDER = os.path.join(STATIC_DIR, "admin_proofs")
-CHART_FOLDER = os.path.join(STATIC_DIR, "admin_charts")
-PROFILE_PHOTOS_FOLDER = os.path.join(STATIC_DIR, "profile_photos") # NEW
-
-for d in (UPLOAD_FOLDER, ADMIN_PROOF_FOLDER, CHART_FOLDER, PROFILE_PHOTOS_FOLDER): # NEW
-    os.makedirs(d, exist_ok=True)
-
-app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
-app.config["ADMIN_PROOF_FOLDER"] = ADMIN_PROOF_FOLDER
-app.config["CHART_FOLDER"] = CHART_FOLDER
-app.config["PROFILE_PHOTOS_FOLDER"] = PROFILE_PHOTOS_FOLDER # NEW
-
-
-# --- Jinja Filter ---
+# ==================== JINJA FILTERS ====================
 @app.template_filter('datetimeformat')
 def datetimeformat(value, format="%d %b %Y"):
     if isinstance(value, str):
         try:
-            dt = datetime.fromisoformat(value)
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
             return dt.strftime(format)
         except (ValueError, TypeError):
             return value
@@ -84,16 +95,82 @@ def datetimeformat(value, format="%d %b %Y"):
     return value
 
 
-# -------------------- CHART GENERATION --------------------
-def generate_charts():
-    df = get_db_df()
-    if df.empty:
-        return {}
-    chart_paths = {}
-    # (Chart generation logic is unchanged, so it's omitted for brevity)
-    return chart_paths
+# ==================== HEALTH & READINESS ====================
+@app.route("/health")
+def health():
+    """Lightweight health check endpoint for container orchestrators (Azure / Docker)."""
+    return jsonify({"status": "ok"}), 200
 
-# -------------------- RANKING LOGIC --------------------
+
+@app.route("/ready")
+def readiness():
+    """Readiness probe validating database connectivity."""
+    try:
+        conn = get_db_connection()
+        conn.execute("SELECT 1")
+        conn.close()
+        return jsonify({"status": "ready", "database": "connected"}), 200
+    except Exception as e:
+        logger.error("Readiness check failed: %s", e)
+        return jsonify({"status": "unhealthy", "error": "Database unreachable"}), 503
+
+
+# ==================== ERROR HANDLERS ====================
+def _wants_json_response() -> bool:
+    return (
+        request.path.startswith("/api/")
+        or request.path.startswith("/chat")
+        or request.accept_mimetypes.accept_json
+        and not request.accept_mimetypes.accept_html
+    )
+
+
+@app.errorhandler(400)
+def bad_request_error(e):
+    if _wants_json_response():
+        return jsonify({"success": False, "error": getattr(e, "description", "Bad Request")}), 400
+    return render_template("home.html", error="Bad request"), 400
+
+
+@app.errorhandler(401)
+def unauthorized_error(e):
+    if _wants_json_response():
+        return jsonify({"success": False, "error": "Unauthorized"}), 401
+    flash("Authentication required to access this page.", "warning")
+    return redirect(url_for("user_login"))
+
+
+@app.errorhandler(403)
+def forbidden_error(e):
+    if _wants_json_response():
+        return jsonify({"success": False, "error": "Forbidden"}), 403
+    flash("You do not have permission to perform this action.", "danger")
+    return redirect(url_for("home"))
+
+
+@app.errorhandler(404)
+def not_found_error(e):
+    if _wants_json_response():
+        return jsonify({"success": False, "error": "Resource not found"}), 404
+    return render_template("home.html", error="Page not found"), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed_error(e):
+    if _wants_json_response():
+        return jsonify({"success": False, "error": "Method Not Allowed"}), 405
+    return render_template("home.html", error="Method not allowed"), 405
+
+
+@app.errorhandler(500)
+def internal_server_error(e):
+    logger.error("Internal Server Error: %s", e, exc_info=True)
+    if _wants_json_response():
+        return jsonify({"success": False, "error": "Internal Server Error"}), 500
+    return render_template("home.html", error="An internal server error occurred."), 500
+
+
+# ==================== RANKING & CIVIC SCORE ====================
 def calculate_civic_score(complaints):
     total = len(complaints)
     if total == 0:
@@ -101,11 +178,23 @@ def calculate_civic_score(complaints):
     
     rejected = sum(1 for c in complaints if (c['status'] or '').lower() == 'rejected')
     rejection_rate = rejected / total
-    
     score = total * (1 - rejection_rate)
     return score
 
-# -------------------- ROUTES --------------------
+
+# ==================== AUTH & ACCESS CONTROL ====================
+def admin_required(fn):
+    from functools import wraps
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if session.get("role") != "admin":
+            flash("Admin access required", "danger")
+            return redirect(url_for("admin_login"))
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+# ==================== CITIZEN ROUTES ====================
 @app.route("/")
 def home():
     user_name = None
@@ -114,10 +203,10 @@ def home():
         conn = get_db_connection()
         user_data = conn.execute("SELECT name FROM users WHERE phone = ?", (user_phone,)).fetchone()
         conn.close()
-        
         user_name = user_data['name'] if user_data and user_data['name'] else f"User#{random.randint(1000, 9999)}"
 
     return render_template("home.html", user_name=user_name)
+
 
 @app.route("/report")
 def report():
@@ -126,10 +215,12 @@ def report():
         return redirect(url_for("user_login", next="report"))
     return render_template("report.html")
 
+
 @app.route("/about")
 def about():
     return render_template("about.html")
-    
+
+
 @app.route("/community_complaints")
 def community_complaints():
     conn = get_db_connection()
@@ -139,7 +230,7 @@ def community_complaints():
     conn.close()
     return render_template("community_complaints.html", complaints=complaints)
 
-# ======================= PROFILE, CERTIFICATE & LEADERBOARD ROUTES =======================
+
 @app.route("/profile")
 def profile():
     if "user" not in session:
@@ -183,13 +274,16 @@ def profile():
         if status in stats:
             stats[status] += 1
 
-    return render_template("profile.html", 
-                           user_name=user_name,
-                           user_phone=user_phone,
-                           profile_photo=profile_photo,
-                           stats=stats,
-                           civic_score=user_score,
-                           rank=user_rank)
+    return render_template(
+        "profile.html", 
+        user_name=user_name,
+        user_phone=user_phone,
+        profile_photo=profile_photo,
+        stats=stats,
+        civic_score=user_score,
+        rank=user_rank,
+    )
+
 
 @app.route("/leaderboard")
 def leaderboard():
@@ -211,7 +305,6 @@ def leaderboard():
     conn.close()
     
     sorted_leaderboard = sorted(leaderboard_data, key=lambda x: x['score'], reverse=True)[:10]
-    
     return render_template("leaderboard.html", leaderboard=sorted_leaderboard)
 
 
@@ -225,8 +318,8 @@ def update_profile():
     
     if new_name and new_name.strip():
         conn = get_db_connection()
-        conn.execute("UPDATE users SET name = ? WHERE phone = ?", (new_name, user_phone))
-        conn.execute("UPDATE complaints SET name = ? WHERE user_phone = ?", (new_name, user_phone))
+        conn.execute("UPDATE users SET name = ? WHERE phone = ?", (new_name.strip(), user_phone))
+        conn.execute("UPDATE complaints SET name = ? WHERE user_phone = ?", (new_name.strip(), user_phone))
         conn.commit()
         conn.close()
         flash("Profile updated successfully!", "success")
@@ -235,6 +328,7 @@ def update_profile():
         
     return redirect(url_for("profile"))
 
+
 @app.route("/update_profile_photo", methods=["POST"])
 def update_profile_photo():
     if "user" not in session:
@@ -242,48 +336,48 @@ def update_profile_photo():
         return redirect(url_for("user_login"))
 
     user_phone = session["user"]
-    
     if 'profile_photo' not in request.files:
-        flash('No file part', 'danger')
+        flash('No file selected', 'danger')
         return redirect(url_for('profile'))
         
     file = request.files['profile_photo']
-    
-    if file.filename == '':
+    if not file or file.filename == '':
         flash('No selected file', 'danger')
         return redirect(url_for('profile'))
 
-    if file:
-        filename = secure_filename(f"{user_phone}_{file.filename}")
-        file.save(os.path.join(app.config["PROFILE_PHOTOS_FOLDER"], filename))
-        
-        conn = get_db_connection()
-        conn.execute("UPDATE users SET profile_photo = ? WHERE phone = ?", (filename, user_phone))
-        conn.commit()
-        conn.close()
-        
-        flash("Profile photo updated successfully!", "success")
-
+    filename = secure_filename(f"{user_phone}_{file.filename}")
+    saved_filename = storage_provider.save_file(file, filename, subfolder="profile_photos")
+    
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET profile_photo = ? WHERE phone = ?", (saved_filename, user_phone))
+    conn.commit()
+    conn.close()
+    
+    flash("Profile photo updated successfully!", "success")
     return redirect(url_for("profile"))
+
 
 @app.route("/generate_certificate/<username>")
 def generate_certificate(username):
-    today_date = datetime.now().strftime("%B %d, %Y")
+    today_date = datetime.now(timezone.utc).strftime("%B %d, %Y")
     return render_template("certificate.html", username=username, date=today_date)
+
 
 @app.route("/generate_welcome_certificate/<username>")
 def generate_welcome_certificate(username):
-    today_date = datetime.now().strftime("%B %d, %Y")
+    today_date = datetime.now(timezone.utc).strftime("%B %d, %Y")
     return render_template("welcome_certificate.html", username=username, date=today_date)
 
-# -------------------- AUTH --------------------
+
+# ==================== AUTHENTICATION ====================
 @app.route("/admin_login", methods=["GET", "POST"])
 def admin_login():
     if request.method == "POST":
-        email = request.form["email"]
-        password = request.form["password"]
+        email = request.form.get("email", "").strip()
+        password = request.form.get("password", "")
         configured_email = os.getenv("ADMIN_EMAIL")
         configured_password = os.getenv("ADMIN_PASSWORD")
+
         if configured_email and configured_password and email == configured_email and password == configured_password:
             session["role"] = "admin"
             flash("Admin login successful!", "success")
@@ -293,11 +387,12 @@ def admin_login():
             return redirect(url_for("admin_login"))
     return render_template("admin_login.html")
 
+
 @app.route("/user_login", methods=["GET", "POST"])
 def user_login():
     if request.method == "POST":
-        phone = request.form["phone"]
-        password = request.form["password"]
+        phone = request.form.get("phone", "").strip()
+        password = request.form.get("password", "")
         user = authenticate_user(phone, password)
         if user:
             session["user"] = phone
@@ -310,12 +405,13 @@ def user_login():
             return redirect(url_for("user_login"))
     return render_template("user_login.html")
 
+
 @app.route("/signup", methods=["GET", "POST"])
 def signup():
     if request.method == "POST":
-        name = request.form.get("name") 
-        phone = request.form["phone"]
-        password = request.form["password"]
+        name = request.form.get("name")
+        phone = request.form.get("phone", "").strip()
+        password = request.form.get("password", "")
         try:
             create_user(name, phone, password)
             flash("Account created successfully! Please log in.", "success")
@@ -325,43 +421,57 @@ def signup():
             return redirect(url_for("signup"))
     return render_template("signup_page.html")
 
+
 @app.route("/logout")
 def logout():
     session.clear()
     flash("Logged out successfully.", "info")
     return redirect(url_for("home"))
 
+
+# ==================== COMPLAINTS ====================
 @app.route("/submit_complaint", methods=["POST"])
 def submit_complaint():
     if session.get("role") != "user":
         flash("Please log in to submit a complaint.", "danger")
         return redirect(url_for("user_login"))
 
-    form_data = {k: request.form.get(k) for k in ["name", "phone", "district", "block", "gp", "village", "landmark", "pincode", "department", "complaint", "latitude", "longitude"]}
-    current_time = datetime.utcnow().isoformat()
+    form_data = {
+        k: request.form.get(k)
+        for k in ["name", "phone", "district", "block", "gp", "village", "landmark", "pincode", "department", "complaint", "latitude", "longitude"]
+    }
+    current_time = datetime.now(timezone.utc)
 
+    # Proof file
     proof_file = request.files.get("proof")
     proof_filename = None
     if proof_file and proof_file.filename:
-        proof_filename = secure_filename(f"proof_{form_data['phone']}_{proof_file.filename}")
-        proof_file.save(os.path.join(app.config["UPLOAD_FOLDER"], proof_filename))
+        filename = secure_filename(f"proof_{form_data['phone']}_{proof_file.filename}")
+        proof_filename = storage_provider.save_file(proof_file, filename, subfolder="uploads")
 
+    # Voice proof file
     voice_file = request.files.get("voice_complaint")
     voice_filename = None
     if voice_file and voice_file.filename:
-        voice_filename = secure_filename(f"voice_{form_data['phone']}_{voice_file.filename}")
-        voice_file.save(os.path.join(app.config["UPLOAD_FOLDER"], voice_filename))
+        filename = secure_filename(f"voice_{form_data['phone']}_{voice_file.filename}")
+        voice_filename = storage_provider.save_file(voice_file, filename, subfolder="uploads")
         
+    lat = float(form_data["latitude"]) if form_data.get("latitude") else None
+    lon = float(form_data["longitude"]) if form_data.get("longitude") else None
+
     conn = get_db_connection()
     conn.execute('''INSERT INTO complaints 
                    (user_phone, name, phone, district, block, gp, village, landmark, pincode, department, complaint, proof, voice_proof, updated_at, latitude, longitude) 
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-              (session["user"], form_data['name'], form_data['phone'], form_data['district'], form_data['block'], form_data['gp'], form_data['village'], form_data['landmark'], form_data['pincode'], form_data['department'], form_data['complaint'], proof_filename, voice_filename, current_time, form_data['latitude'], form_data['longitude']))
+              (session["user"], form_data['name'], form_data['phone'], form_data['district'], form_data['block'],
+               form_data['gp'], form_data['village'], form_data['landmark'], form_data['pincode'], form_data['department'],
+               form_data['complaint'], proof_filename, voice_filename, current_time, lat, lon))
     conn.commit()
     conn.close()
 
     flash("Complaint submitted successfully!", "success")
     return redirect(url_for("mycomplaints"))
+
 
 @app.route("/api/complaint/<int:cid>", methods=["DELETE", "PUT"])
 def manage_complaint(cid):
@@ -394,6 +504,7 @@ def manage_complaint(cid):
         
         data = request.get_json()
         if not data:
+            conn.close()
             return jsonify({"success": False, "error": "Invalid data."}), 400
             
         allowed_fields = ['department', 'name', 'phone', 'district', 'block', 'gp', 'village', 'landmark', 'pincode', 'complaint']
@@ -410,12 +521,13 @@ def manage_complaint(cid):
             return jsonify({"success": False, "error": "No valid fields to update."}), 400
             
         update_query += "updated_at = ? WHERE id = ?"
-        update_values.extend([datetime.utcnow().isoformat(), cid])
+        update_values.extend([datetime.now(timezone.utc), cid])
 
         conn.execute(update_query, tuple(update_values))
         conn.commit()
         conn.close()
         return jsonify({"success": True, "message": "Complaint updated successfully."}), 200
+
 
 @app.route("/submit_feedback", methods=["POST"])
 def submit_feedback():
@@ -427,27 +539,68 @@ def submit_feedback():
     if not all([name, email, ftype, rating, message]):
         flash("All fields are required.", "danger")
         return redirect(url_for("mycomplaints"))
+    
     conn = get_db_connection()
-    conn.execute('''INSERT INTO feedback (name, email, type, rating, message)
-                 VALUES (?, ?, ?, ?, ?)''',
-              (name, email, ftype, rating, message))
+    conn.execute('''INSERT INTO feedback (name, email, type, rating, message, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)''',
+              (name, email, ftype, int(rating), message, datetime.now(timezone.utc)))
     conn.commit()
     conn.close()
     flash("Thank you for your feedback!", "success")
     return redirect(url_for("mycomplaints"))
-    
-# -------------------- ADMIN --------------------
-def admin_required(fn):
-    from functools import wraps
-    @wraps(fn)
-    def wrapper(*args, **kwargs):
-        if session.get("role") != "admin":
-            flash("Admin access required", "danger")
-            return redirect(url_for("admin_login"))
-        return fn(*args, **kwargs)
-    return wrapper
 
-@chatbot_bp.route("/api/ask", methods=["POST"])
+
+@app.route("/mycomplaints")
+def mycomplaints():
+    if session.get("role") != "user":
+        return redirect(url_for("home"))
+    user_phone = session.get("user")
+    conn = get_db_connection() 
+    complaints = conn.execute("SELECT * FROM complaints WHERE user_phone = ? ORDER BY id DESC", (user_phone,)).fetchall()
+    conn.close()
+    return render_template("mycomplaints.html", complaints=complaints)
+
+
+@app.route("/community")
+def community():
+    department = request.args.get("department", "all")
+    rating = request.args.get("rating", "all")
+    sort = request.args.get("sort", "newest")
+    query = "SELECT id, name, email, type, rating, message, created_at FROM feedback WHERE 1=1"
+    params = []
+    if department != "all":
+        query += " AND type = ?"
+        params.append(department)
+    if rating != "all":
+        query += " AND rating >= ?"
+        params.append(int(rating))
+    if sort == "newest": query += " ORDER BY id DESC"
+    elif sort == "oldest": query += " ORDER BY id ASC"
+    elif sort == "highest": query += " ORDER BY rating DESC"
+    elif sort == "lowest": query += " ORDER BY rating ASC"
+    conn = get_db_connection()
+    feedbacks = conn.execute(query, params).fetchall()
+    conn.close()
+    return render_template(
+        "community.html",
+        feedbacks=feedbacks,
+        selected_department=department,
+        selected_rating=rating,
+        selected_sort=sort,
+    )
+
+
+@app.route("/api/complaints")
+def get_complaints_for_map():
+    conn = get_db_connection()
+    complaints = conn.execute("SELECT latitude, longitude, department, status FROM complaints WHERE latitude IS NOT NULL AND longitude IS NOT NULL").fetchall()
+    conn.close()
+    complaints_list = [dict(row) for row in complaints]
+    return jsonify(complaints_list)
+
+
+# ==================== ADMIN ROUTES ====================
+@app.route("/api/ask", methods=["POST"])
 def ask_chatbot():
     if session.get("role") != "admin":
         return jsonify({"error": "Unauthorized"}), 403
@@ -458,13 +611,14 @@ def ask_chatbot():
     answer = get_chatbot_response(question)
     return jsonify({"answer": answer})
 
+
 @app.route("/admin_dashboard")
 @admin_required
 def admin_dashboard():
     conn = get_db_connection()
     
     ESCALATION_DAYS = 10
-    escalation_threshold = datetime.utcnow() - timedelta(days=ESCALATION_DAYS)
+    escalation_threshold = datetime.now(timezone.utc) - timedelta(days=ESCALATION_DAYS)
     conn.execute("""
         UPDATE complaints
         SET status = 'Escalated'
@@ -481,8 +635,8 @@ def admin_dashboard():
     charts['odisha_map'] = generate_odisha_heatmap()
     
     total = len(df)
-    by_status = df['status'].fillna('Pending').value_counts().to_dict()
-    by_dept = df['department'].fillna('Unknown').value_counts().to_dict()
+    by_status = df['status'].fillna('Pending').value_counts().to_dict() if not df.empty else {}
+    by_dept = df['department'].fillna('Unknown').value_counts().to_dict() if not df.empty else {}
 
     base_query = "FROM complaints"
     count_query = "SELECT COUNT(id) " + base_query
@@ -510,7 +664,7 @@ def admin_dashboard():
         def __init__(self, page, per_page, total_count):
             self.page, self.per_page, self.total_count = page, per_page, total_count
         @property
-        def pages(self): return -(-self.total_count // self.per_page)
+        def pages(self): return -(-self.total_count // self.per_page) if self.per_page else 1
         @property
         def has_prev(self): return self.page > 1
         @property
@@ -534,7 +688,7 @@ def admin_dashboard():
 
     feedbacks = conn.execute("SELECT id, name, email, type, rating, message, created_at FROM feedback ORDER BY id DESC").fetchall()
 
-    five_days_ago = datetime.utcnow() - timedelta(days=5)
+    five_days_ago = datetime.now(timezone.utc) - timedelta(days=5)
     alerts = conn.execute("""SELECT id, district, department, complaint, updated_at
                  FROM complaints
                  WHERE status='Pending' AND updated_at IS NOT NULL 
@@ -546,14 +700,17 @@ def admin_dashboard():
 
     conn.close()
 
-    return render_template("admin_dashboard.html",
-                           charts=charts, total=total,
-                           by_status=by_status, by_dept=by_dept,
-                           complaints_pagination=complaints_pagination,
-                           feedbacks=feedbacks,
-                           alerts=alerts,
-                           escalated_complaints=escalated_complaints,
-                           q=q)
+    return render_template(
+        "admin_dashboard.html",
+        charts=charts, total=total,
+        by_status=by_status, by_dept=by_dept,
+        complaints_pagination=complaints_pagination,
+        feedbacks=feedbacks,
+        alerts=alerts,
+        escalated_complaints=escalated_complaints,
+        q=q,
+    )
+
 
 @app.route("/admin_update_status", methods=["POST"])
 @admin_required
@@ -563,29 +720,35 @@ def admin_update_status_route():
     proof_file = request.files.get("admin_proof")
     admin_proof_filename = None
     if proof_file and proof_file.filename:
-        admin_proof_filename = secure_filename(proof_file.filename)
-        proof_file.save(os.path.join(app.config["ADMIN_PROOF_FOLDER"], admin_proof_filename))
+        filename = secure_filename(proof_file.filename)
+        admin_proof_filename = storage_provider.save_file(proof_file, filename, subfolder="admin_proofs")
+
     if new_status and new_status.lower().strip() == "resolved" and not admin_proof_filename:
         flash("Please attach proof when marking resolved.", "danger")
         return redirect(request.referrer or url_for("admin_dashboard"))
-    update_complaint_status(cid, new_status, admin_proof_filename)
+
+    update_complaint_status(int(cid), new_status, admin_proof_filename)
     flash("Complaint status updated.", "success")
     return redirect(request.referrer or url_for("admin_dashboard"))
+
 
 @app.route('/admin_charts/<path:filename>')
 @admin_required
 def admin_charts(filename):
-    return send_from_directory(CHART_FOLDER, filename)
+    return send_from_directory(app.config["CHART_FOLDER"], filename)
+
 
 @app.route('/admin_proofs/<path:filename>')
 def admin_proofs(filename):
-    return send_from_directory(ADMIN_PROOF_FOLDER, filename)
+    return send_from_directory(app.config["ADMIN_PROOF_FOLDER"], filename)
+
 
 @app.route("/admin/user/<user_phone>")
 @admin_required
 def admin_user_view(user_phone):
     complaints = get_user_complaints(user_phone)
     return render_template("admin_user_view.html", user_phone=user_phone, complaints=complaints)
+
 
 @app.route("/admin/complaint/<int:cid>")
 @admin_required
@@ -596,58 +759,14 @@ def admin_complaint_view(cid):
         return redirect(url_for("admin_dashboard"))
     return render_template("admin_complaint_view.html", complaint=complaint)
 
-@app.route("/mycomplaints")
-def mycomplaints():
-    if session.get("role") != "user":
-        return redirect(url_for("home"))
-    user_phone = session.get("user")
-    conn = get_db_connection() 
-    complaints = conn.execute("SELECT * FROM complaints WHERE user_phone = ? ORDER BY id DESC", (user_phone,)).fetchall()
-    conn.close()
-    return render_template("mycomplaints.html", complaints=complaints)
-
-@app.route("/community")
-def community():
-    department = request.args.get("department", "all")
-    rating = request.args.get("rating", "all")
-    sort = request.args.get("sort", "newest")
-    query = "SELECT id, name, email, type, rating, message, created_at FROM feedback WHERE 1=1"
-    params = []
-    if department != "all":
-        query += " AND type = ?"
-        params.append(department)
-    if rating != "all":
-        query += " AND rating >= ?"
-        params.append(int(rating))
-    if sort == "newest": query += " ORDER BY id DESC"
-    elif sort == "oldest": query += " ORDER BY id ASC"
-    elif sort == "highest": query += " ORDER BY rating DESC"
-    elif sort == "lowest": query += " ORDER BY rating ASC"
-    conn = get_db_connection()
-    feedbacks = conn.execute(query, params).fetchall()
-    conn.close()
-    return render_template("community.html",
-                           feedbacks=feedbacks,
-                           selected_department=department,
-                           selected_rating=rating,
-                           selected_sort=sort)
-
-@app.route("/api/complaints")
-def get_complaints_for_map():
-    conn = get_db_connection()
-    complaints = conn.execute("SELECT latitude, longitude, department, status FROM complaints WHERE latitude IS NOT NULL AND longitude IS NOT NULL").fetchall()
-    conn.close()
-    complaints_list = [dict(row) for row in complaints]
-    return jsonify(complaints_list)
 
 # ==================== BLUEPRINT REGISTRATION ====================
 app.register_blueprint(api_bp)
 app.register_blueprint(admin_features_bp)
 app.register_blueprint(chat_bp)
 app.register_blueprint(upload_bp)
-app.register_blueprint(chatbot_bp)
 
-# ==================== MAIN EXECUTION ====================
+# ==================== MAIN ENTRYPOINT ====================
 if __name__ == "__main__":
-    app.run(debug=True)
-
+    port = int(os.getenv("PORT", 8000))
+    app.run(host="0.0.0.0", port=port)

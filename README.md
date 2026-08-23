@@ -1,118 +1,157 @@
 # Citizen Grievance System
 
-Flask application for citizen complaints, administration, analytics, CSV
-exports, email notifications, uploads, and chatbots. The production database is
-PostgreSQL accessed through SQLAlchemy.
+Production-ready Flask application for citizen grievance registration, administrative dispatch, analytics dashboards, spatial heatmaps, CSV data export, email notification pipelines, and AI chatbot assistance. 
 
-## Layout
+The application is architected for **PostgreSQL** in production, with schema versioning managed by **Alembic**, modular file storage abstractions, and containerization ready for **Microsoft Azure** (Azure Container Apps / App Service & Azure Database for PostgreSQL Flexible Server).
 
+---
+
+## Architecture Overview
+
+```text
+Citizen / Admin Web Client
+           │ (HTTP / HTTPS)
+           ▼
+     Flask App (3.1.2)
+  ├── Blueprints (API, Uploads, Chatbot, Admin Features)
+  ├── Storage Layer (LocalStorageProvider / Pluggable Blob Provider)
+  ├── View & Template Engine (Jinja2, Matplotlib, Folium Maps)
+  └── Persistence Layer (SQLAlchemy 2.0 & psycopg3)
+           │
+           ▼
+   PostgreSQL Database (Alembic Managed)
 ```
-Frontend/     Jinja templates and browser-facing static assets
-Backend/      Flask application, PostgreSQL models, geodata, dependencies
-scripts/      PostgreSQL initialization, migration, and optional seed commands
-tests/        Focused database and critical-route tests
-docs/         Migration plan and validation record
+
+---
+
+## Directory Structure
+
+```text
+Citizen-Gravience-System/
+│
+├── Backend/
+│   ├── app.py                     # Application entry point & core routes
+│   ├── config.py                  # Class-based environment configs (Dev, Test, Prod)
+│   ├── database.py                # SQLAlchemy models & query layer
+│   ├── chatbot.py                 # Citizen conversational chatbot
+│   ├── admin_chatbot.py           # Admin analytical chatbot
+│   ├── email_service.py           # Notification & escalation email dispatcher
+│   ├── features.py                # CSV export & API routes
+│   ├── piu.py                     # Heatmap & static charts engine
+│   ├── uploads.py                 # File upload endpoints
+│   ├── storage/                   # Storage provider abstraction (Local, Azure Blob)
+│   ├── requirements.txt           # Production dependencies
+│   └── tests/                     # Unit and integration test suite
+│
+├── Frontend/
+│   ├── static/                    # CSS, JS, uploads, and generated charts
+│   └── templates/                 # Jinja2 HTML templates
+│
+├── migrations/                    # Alembic migration scripts
+│   ├── versions/                  # Database revision history
+│   └── env.py                     # Migration runner configuration
+│
+├── scripts/
+│   ├── init_db.py                 # Database initialization / migration runner
+│   ├── migrate_sqlite_to_postgres.py # SQLite-to-PostgreSQL import tool
+│   ├── seed_data.py               # Development seed utility
+│   └── validate_migration.py      # Database parity & integrity validation
+│
+├── docs/                          # Architecture audit, validation & Azure guides
+├── Dockerfile                     # Production multi-stage container build
+├── .dockerignore                  # Docker exclusion rules
+├── .gitignore                     # Git tracking exclusions
+├── .env.example                   # Environment configuration template
+├── alembic.ini                    # Alembic configuration
+└── README.md                      # Project documentation
 ```
 
-`Backend/civic.db` is retained as a read-only SQLite migration source. It is not
-used by normal application execution.
+---
 
-## Prerequisites
+## Getting Started (Local Development)
 
+### 1. Prerequisites
 - Python 3.11+
-- A PostgreSQL 14+ database (Azure Database for PostgreSQL Flexible Server is
-  supported)
-- A PostgreSQL connection string using psycopg, for example:
-  `postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require`
+- PostgreSQL 14+ (or SQLite for automated unit tests)
 
-## Environment configuration
-
-Copy `.env.example` to `Backend/.env` for local development and fill in the
-values. Do not commit that file.
-
-Required variables:
-
-- `DATABASE_URL` – PostgreSQL SQLAlchemy URL.
-- `SECRET_KEY` – long random value used to sign Flask sessions.
-- `ADMIN_EMAIL`, `ADMIN_PASSWORD` – administrator login credentials.
-
-Email notification variables are `SMTP_SERVER`, `SMTP_PORT`, `SENDER_EMAIL`,
-`SENDER_PASSWORD`, `EDUCATION_EMAIL`, `EDUCATION_PASSWORD`, `ROADS_EMAIL`,
-`ROADS_PASSWORD`, `ELECTRICITY_EMAIL`, `ELECTRICITY_PASSWORD`,
-`SANITATION_EMAIL`, `SANITATION_PASSWORD`, `WATER_SUPPLY_EMAIL`, and
-`WATER_SUPPLY_PASSWORD`.
-
-## Local development
-
+### 2. Clone & Virtual Environment Setup
 ```powershell
+# Create virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r Backend/requirements-dev.txt
 
-# Set DATABASE_URL and SECRET_KEY in Backend/.env before these commands.
+# Install dependencies
+pip install -r Backend/requirements.txt
+pip install pytest
+```
+
+### 3. Environment Configuration
+Copy the template and configure your environment:
+```powershell
+cp .env.example .env
+```
+Fill in the variables in `.env`:
+- `DATABASE_URL`: e.g. `postgresql+psycopg://postgres:password@localhost:5432/citizen_db`
+- `SECRET_KEY`: A secure random string for Flask sessions
+- `ADMIN_EMAIL` and `ADMIN_PASSWORD`: Administrator credentials
+
+### 4. Database Setup & Migrations
+```powershell
+# Run Alembic migrations to create/upgrade schema
 python scripts/init_db.py
+# Or directly via Alembic:
+alembic upgrade head
+```
+
+### 5. Run the Application
+```powershell
 python Backend/app.py
 ```
+Visit `http://localhost:8000` in your web browser.
 
-The app listens on Flask's local development port. Production containers use
-Gunicorn and the `PORT` environment variable.
+---
 
-## SQLite to PostgreSQL migration
+## SQLite to PostgreSQL Migration
 
-1. Back up `Backend/civic.db`.
-2. Set `DATABASE_URL` and `SECRET_KEY` in the environment or `Backend/.env`.
-3. Initialize the empty PostgreSQL target and run the importer:
-
-   ```powershell
-   python scripts/init_db.py
-   python scripts/migrate_sqlite_to_postgres.py
-   ```
-
-The importer preserves IDs, imports users before complaints, converts legacy
-passwords to secure hashes, preserves file metadata only, resets PostgreSQL
-sequences, and compares table row counts. It never changes the SQLite source.
-Reruns skip existing primary keys by default; use `--upsert` only when you
-intend to overwrite imported target rows.
-
-Use `python scripts/seed_data.py` only when the optional
-`SEED_DEPARTMENT_ADMIN_*` environment variables are configured.
-
-## Tests
-
+If migrating existing data from `Backend/civic.db`:
 ```powershell
-python -m pytest tests -q
+# 1. Run migrations on PostgreSQL target
+python scripts/init_db.py
+
+# 2. Run data migration (read-only on SQLite)
+python scripts/migrate_sqlite_to_postgres.py
+
+# 3. Validate database integrity
+python scripts/validate_migration.py
 ```
 
-The test suite uses an isolated in-memory SQLite database only under the
-explicit `FLASK_TESTING` setting. Normal and production startup reject non-
-PostgreSQL database URLs.
+---
 
-## Docker
-
-Build from the repository root so templates and static files are included:
+## Running Automated Tests
 
 ```powershell
-docker build -f Backend/Dockerfile -t citizen-grievance-system .
-docker run --rm -p 8000:8000 --env-file Backend/.env -e PORT=8000 citizen-grievance-system
+python -m pytest Backend/tests -v
 ```
 
-The image runs `gunicorn app:app` on `0.0.0.0:$PORT`; `.dockerignore` prevents
-local secrets, SQLite data, generated uploads, and caches from being copied to
-the image.
+---
 
-## Azure prerequisites
+## Docker Containerization
 
-1. Provision Azure Database for PostgreSQL Flexible Server and a database.
-2. Allow the application network to reach PostgreSQL and require TLS.
-3. Set `DATABASE_URL` (with `sslmode=require`), `SECRET_KEY`, administrator,
-   and SMTP values as App Service/Container App secret settings—not image
-   values.
-4. Run `scripts/init_db.py` and the SQLite importer once from a trusted
-   environment with network access to PostgreSQL.
-5. Deploy the root-context image and configure `PORT` to match the platform.
-6. Persist or replace local uploads with Azure Blob Storage before relying on
-   uploaded files across restarts or replicas.
+```powershell
+# Build Docker image
+docker build -t citizen-grievance-system:latest .
 
-See [the migration plan](docs/postgresql-migration-plan.md) and
-[validation record](docs/postgresql-validation.md) for schema and sign-off
-details.
+# Run container
+docker run -p 8000:8000 --env-file .env -e PORT=8000 citizen-grievance-system:latest
+```
+
+Health endpoint:
+```powershell
+curl http://localhost:8000/health
+```
+
+---
+
+## Azure Production Deployment
+
+Refer to [`docs/azure-deployment-guide.md`](docs/azure-deployment-guide.md) for full Azure deployment procedures, container registry publishing, and PostgreSQL Flexible Server configuration.

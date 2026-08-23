@@ -1,11 +1,46 @@
+# Environment variables & secrets
 .env
+.env.*
+*.env
+Backend/.env
+
+# Databases & SQLite files
 *.db
+*.sqlite
+*.sqlite3
+instance/
+
+# Python caches & build artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
 venv/
 .venv/
+env/
+ENV/
+
+# Testing & coverage
 .pytest_cache/
-Frontend/static/uploads/
-Frontend/static/admin_proofs/
-Frontend/static/profile_photos/
-Frontend/static/admin_charts/
+.coverage
+htmlcov/
+
+# Static uploaded files (runtime assets)
+Frontend/static/uploads/*
+!Frontend/static/uploads/.gitkeep
+Frontend/static/admin_proofs/*
+!Frontend/static/admin_proofs/.gitkeep
+Frontend/static/profile_photos/*
+!Frontend/static/profile_photos/.gitkeep
+Frontend/static/admin_charts/*
+!Frontend/static/admin_charts/.gitkeep
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
