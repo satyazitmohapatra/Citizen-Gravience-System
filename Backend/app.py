@@ -1,14 +1,15 @@
 # app.py (FINAL, CORRECTED, AND INTEGRATED)
 import os
-import sqlite3
 import random
 import re
 from datetime import datetime, timedelta
 
 import matplotlib
 import pandas as pd
+from dotenv import load_dotenv
 from flask import (Flask, flash, redirect, render_template, request,
                    send_from_directory, session, url_for, jsonify)
+from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
 # Use non-interactive backend for servers
@@ -23,7 +24,8 @@ from features import api_bp, admin_features_bp
 from flask import Blueprint, jsonify
 from admin_chatbot import get_chatbot_response
 # --- 2. Import the database functions from database.py ---
-from database import (get_all_complaints, get_complaint_by_id, get_db_connection,
+from database import (authenticate_user, configure_database, create_user,
+                      get_all_complaints, get_complaint_by_id, get_db_connection,
                       get_db_df, get_user_complaints, update_complaint_status)
 from piu import generate_odisha_heatmap
 
@@ -34,14 +36,22 @@ FRONTEND_DIR = os.path.join(PROJECT_ROOT, "Frontend")
 STATIC_DIR = os.path.join(FRONTEND_DIR, "static")
 TEMPLATES_DIR = os.path.join(FRONTEND_DIR, "templates")
 
+# Load local development values only. Azure supplies the same values as App
+# Service settings; no credentials are embedded in source code.
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
 app = Flask(
     __name__,
     template_folder=TEMPLATES_DIR,
     static_folder=STATIC_DIR,
     static_url_path="/static",
 )
-app.secret_key = os.environ["SECRET_KEY"]
+app.config["TESTING"] = os.getenv("FLASK_TESTING", "").lower() in {"1", "true", "yes"}
+app.secret_key = os.getenv("SECRET_KEY")
+if not app.secret_key:
+    raise RuntimeError("SECRET_KEY must be set.")
 app.config['PER_PAGE'] = 10
+configure_database(app)
 
 chatbot_bp = Blueprint('chatbot_bp', __name__)
 
@@ -58,56 +68,6 @@ app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
 app.config["ADMIN_PROOF_FOLDER"] = ADMIN_PROOF_FOLDER
 app.config["CHART_FOLDER"] = CHART_FOLDER
 app.config["PROFILE_PHOTOS_FOLDER"] = PROFILE_PHOTOS_FOLDER # NEW
-
-
-# --- Database Initializer ---
-def init_db():
-    conn = get_db_connection()
-    # Complaints table with latitude and longitude
-    conn.execute('''CREATE TABLE IF NOT EXISTS complaints (
-                       id INTEGER PRIMARY KEY AUTOINCREMENT, user_phone TEXT NOT NULL, name TEXT,
-                       phone TEXT, district TEXT, block TEXT, gp TEXT, village TEXT,
-                       landmark TEXT, pincode TEXT, department TEXT, complaint TEXT,
-                       proof TEXT, status TEXT DEFAULT 'Pending', admin_proof TEXT,
-                       updated_at TEXT, voice_proof TEXT, 
-                       latitude REAL, longitude REAL,
-                       FOREIGN KEY(user_phone) REFERENCES users(phone)
-                   )''')
-    
-    cursor = conn.cursor()
-    cursor.execute("PRAGMA table_info(complaints)")
-    columns = [col[1] for col in cursor.fetchall()]
-    if 'latitude' not in columns:
-        conn.execute('ALTER TABLE complaints ADD COLUMN latitude REAL')
-    if 'longitude' not in columns:
-        conn.execute('ALTER TABLE complaints ADD COLUMN longitude REAL')
-
-    # MODIFIED Users table to include name and profile_photo
-    conn.execute('''CREATE TABLE IF NOT EXISTS users (
-                       id INTEGER PRIMARY KEY AUTOINCREMENT,
-                       name TEXT,
-                       phone TEXT UNIQUE NOT NULL,
-                       password TEXT NOT NULL,
-                       profile_photo TEXT
-                   )''')
-    cursor.execute("PRAGMA table_info(users)")
-    columns = [col[1] for col in cursor.fetchall()]
-    if 'name' not in columns:
-        conn.execute('ALTER TABLE users ADD COLUMN name TEXT')
-    if 'profile_photo' not in columns:
-        conn.execute('ALTER TABLE users ADD COLUMN profile_photo TEXT')
-
-
-    # Feedback table
-    conn.execute('''CREATE TABLE IF NOT EXISTS feedback (
-                       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
-                       email TEXT NOT NULL, type TEXT NOT NULL, rating INTEGER NOT NULL,
-                       message TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
-                   )''')
-    conn.commit()
-    conn.close()
-
-init_db()
 
 
 # --- Jinja Filter ---
@@ -322,7 +282,9 @@ def admin_login():
     if request.method == "POST":
         email = request.form["email"]
         password = request.form["password"]
-        if email == "admin@example.com" and password == "admin123":
+        configured_email = os.getenv("ADMIN_EMAIL")
+        configured_password = os.getenv("ADMIN_PASSWORD")
+        if configured_email and configured_password and email == configured_email and password == configured_password:
             session["role"] = "admin"
             flash("Admin login successful!", "success")
             return redirect(url_for("admin_dashboard"))
@@ -336,9 +298,7 @@ def user_login():
     if request.method == "POST":
         phone = request.form["phone"]
         password = request.form["password"]
-        conn = get_db_connection()
-        user = conn.execute("SELECT * FROM users WHERE phone=? AND password=?", (phone, password)).fetchone()
-        conn.close()
+        user = authenticate_user(phone, password)
         if user:
             session["user"] = phone
             session["role"] = "user"
@@ -356,17 +316,13 @@ def signup():
         name = request.form.get("name") 
         phone = request.form["phone"]
         password = request.form["password"]
-        conn = get_db_connection()
         try:
-            conn.execute("INSERT INTO users (name, phone, password) VALUES (?, ?, ?)", (name, phone, password))
-            conn.commit()
+            create_user(name, phone, password)
             flash("Account created successfully! Please log in.", "success")
             return redirect(url_for("user_login"))
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             flash("Phone number already registered.", "danger")
             return redirect(url_for("signup"))
-        finally:
-            conn.close()
     return render_template("signup_page.html")
 
 @app.route("/logout")
@@ -506,16 +462,15 @@ def ask_chatbot():
 @admin_required
 def admin_dashboard():
     conn = get_db_connection()
-    c = conn.cursor()
     
     ESCALATION_DAYS = 10
     escalation_threshold = datetime.utcnow() - timedelta(days=ESCALATION_DAYS)
-    c.execute("""
+    conn.execute("""
         UPDATE complaints
         SET status = 'Escalated'
         WHERE status = 'Pending' AND updated_at IS NOT NULL
-        AND datetime(updated_at) <= ?
-    """, (escalation_threshold.isoformat(),))
+        AND updated_at <= ?
+    """, (escalation_threshold,))
     conn.commit()
 
     q = request.args.get("q", "").strip()
@@ -544,12 +499,12 @@ def admin_dashboard():
         select_query += where_clause
         params = [like_q] * 7
     
-    total_complaints = c.execute(count_query, params).fetchone()[0]
+    total_complaints = conn.execute(count_query, params).fetchone()[0]
     
     select_query += " ORDER BY id DESC LIMIT ? OFFSET ?"
     params.extend([app.config['PER_PAGE'], (page - 1) * app.config['PER_PAGE']])
     
-    complaints_page = c.execute(select_query, params).fetchall()
+    complaints_page = conn.execute(select_query, params).fetchall()
 
     class Pagination:
         def __init__(self, page, per_page, total_count):
@@ -577,20 +532,17 @@ def admin_dashboard():
     complaints_pagination = Pagination(page, app.config['PER_PAGE'], total_complaints)
     complaints_pagination.items = complaints_page
 
-    c.execute("SELECT id, name, email, type, rating, message, created_at FROM feedback ORDER BY id DESC")
-    feedbacks = c.fetchall()
+    feedbacks = conn.execute("SELECT id, name, email, type, rating, message, created_at FROM feedback ORDER BY id DESC").fetchall()
 
     five_days_ago = datetime.utcnow() - timedelta(days=5)
-    c.execute("""SELECT id, district, department, complaint, updated_at
+    alerts = conn.execute("""SELECT id, district, department, complaint, updated_at
                  FROM complaints
                  WHERE status='Pending' AND updated_at IS NOT NULL 
-                       AND datetime(updated_at) <= ?""", (five_days_ago.isoformat(),))
-    alerts = c.fetchall()
+                       AND updated_at <= ?""", (five_days_ago,)).fetchall()
     
-    c.execute("""SELECT id, district, department, complaint, updated_at
-                 FROM complaints
-                 WHERE status='Escalated' ORDER BY updated_at ASC""")
-    escalated_complaints = c.fetchall()
+    escalated_complaints = conn.execute("""SELECT id, district, department, complaint, updated_at
+                                          FROM complaints
+                                          WHERE status='Escalated' ORDER BY updated_at ASC""").fetchall()
 
     conn.close()
 

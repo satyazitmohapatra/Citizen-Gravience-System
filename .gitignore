@@ -1,0 +1,11 @@
+.env
+*.db
+__pycache__/
+*.pyc
+venv/
+.venv/
+.pytest_cache/
+Frontend/static/uploads/
+Frontend/static/admin_proofs/
+Frontend/static/profile_photos/
+Frontend/static/admin_charts/

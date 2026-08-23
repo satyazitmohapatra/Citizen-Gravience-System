@@ -1,8 +1,6 @@
 from flask import Blueprint, request, jsonify, session, url_for
-from datetime import datetime
-import sqlite3
-# Import from the new database.py file, NOT from app.py
-from database import get_complaint_by_id, DB_NAME
+from datetime import datetime, timezone
+from database import create_complaint, get_complaint_by_id
 
 chat_bp = Blueprint('chatbot', __name__)
 
@@ -103,15 +101,16 @@ def chat():
         if 'yes' in user_message:
             try:
                 user_phone = session.get('user')
-                conn = sqlite3.connect(DB_NAME)
-                c = conn.cursor()
-                c.execute('''INSERT INTO complaints (user_phone, name, phone, district, block, gp, village, landmark, pincode, department, complaint, status, updated_at) 
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-                          (user_phone, state.get('name'), state.get('phone'), state.get('district'), state.get('block'), state.get('gp'), state.get('village'),
-                           state.get('landmark'), state.get('pincode'), state.get('department'), state.get('complaint'), 'Pending', datetime.utcnow().isoformat()))
-                conn.commit()
-                complaint_id = c.lastrowid
-                conn.close()
+                complaint = create_complaint(
+                    user_phone=user_phone,
+                    name=state.get('name'), phone=state.get('phone'),
+                    district=state.get('district'), block=state.get('block'),
+                    gp=state.get('gp'), village=state.get('village'),
+                    landmark=state.get('landmark'), pincode=state.get('pincode'),
+                    department=state.get('department'), complaint=state.get('complaint'),
+                    status='Pending', updated_at=datetime.now(timezone.utc),
+                )
+                complaint_id = complaint.id
                 upload_url = url_for('uploads.upload_proof_page', cid=complaint_id)
                 bot_response = f"Thank you! Your complaint is submitted. Your ticket ID is #{complaint_id}. <a href='{upload_url}' target='_blank'>Click here to upload photo/video proof now.</a>"
                 state.clear(); state['stage'] = 'INIT'

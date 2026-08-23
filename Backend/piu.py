@@ -1,18 +1,16 @@
 import os
-import sqlite3
 import folium
 import geopandas as gpd
 from folium.plugins import HeatMap
 import matplotlib.pyplot as plt
+from database import get_db_connection
 
 # -------------------------
-# Database Path (absolute)
+# Database and chart paths
 # -------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(BASE_DIR)
-DB_NAME = os.path.join(BASE_DIR, "civic.db")
 CHART_DIR = os.path.join(PROJECT_ROOT, "Frontend", "static", "admin_charts")
-
 
 
 # -------------------------
@@ -56,7 +54,7 @@ DISTRICT_MAP = {
 # DB Connection
 # -------------------------
 def get_connection():
-    return sqlite3.connect(DB_NAME)
+    return get_db_connection()
 
 
 # -------------------------
@@ -66,11 +64,8 @@ def generate_charts():
     charts = {}
 
     conn = get_connection()
-    cur = conn.cursor()
-
-    cur.execute("SELECT status, COUNT(*) FROM complaints GROUP BY status;")
-    rows = cur.fetchall()
-    statuses, counts = zip(*rows) if rows else ([], [])
+    rows = conn.execute("SELECT status, COUNT(*) FROM complaints GROUP BY status").fetchall()
+    statuses, counts = zip(*[(row[0], row[1]) for row in rows]) if rows else ([], [])
 
     plt.figure(figsize=(6, 4))
     plt.bar(statuses, counts)
@@ -87,16 +82,10 @@ def generate_charts():
 # -------------------------
 # Generate Odisha Heatmap
 # -------------------------
-# -------------------------
-# Generate Odisha Heatmap
-# -------------------------
 def generate_odisha_heatmap():
     conn = get_connection()
-    cur = conn.cursor()
-
     # Get complaints grouped by district + status
-    cur.execute("SELECT district, status, COUNT(*) FROM complaints GROUP BY district, status;")
-    rows = cur.fetchall()
+    rows = conn.execute("SELECT district, status, COUNT(*) FROM complaints GROUP BY district, status").fetchall()
     conn.close()
 
     # Map DB statuses → normalized keys
@@ -109,16 +98,19 @@ def generate_odisha_heatmap():
 
     # Build dictionary {district: {"Pending": x, "InProgress": y, "Resolved": z}}
     district_stats = {}
-    for d, s, c in rows:
+    for row in rows:
+        d, s, c = row[0], row[1], row[2]
+        if not d or not s:
+            continue
         d = d.lower().strip()
         norm_status = STATUS_MAP.get(s.lower().strip(), None)
         if not norm_status:
             continue  # ignore unknown statuses
         if d not in district_stats:
             district_stats[d] = {"Pending": 0, "InProgress": 0, "Resolved": 0}
-        district_stats[d][norm_status] += c   # ✅ counts will now match correctly
+        district_stats[d][norm_status] += c
 
-    print("📊 District complaint stats:", district_stats)
+    print("[Stats] District complaint stats:", district_stats)
 
     # Load Odisha shapefile
     shp_path = os.path.join(BASE_DIR, "data", "gadm41_IND_2.shp")
@@ -173,9 +165,8 @@ def generate_odisha_heatmap():
     # Save
     out_path = os.path.join(CHART_DIR, "odisha_heatmap.html")
     m.save(out_path)
-    print(f"✅ Heatmap with tooltips saved at {out_path}")
+    print(f"[Map] Heatmap with tooltips saved at {out_path}")
     return "admin_charts/odisha_heatmap.html"
-
 
 
 # -------------------------
@@ -185,4 +176,4 @@ if __name__ == "__main__":
     print("Generating charts + Odisha heatmap...")
     generate_charts()
     generate_odisha_heatmap()
-    print("✅ Done. Check static/admin_charts/")
+    print("[Map] Done. Check static/admin_charts/")

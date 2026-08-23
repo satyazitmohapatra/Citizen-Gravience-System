@@ -1,8 +1,8 @@
-Civicissueproject\civic.db
+.env
+*.db
 __pycache__/
 *.pyc
-civic.db
+venv/
+.venv/
 instance/
-Civicissueproject\static\uploads
-uploads/
 .env
