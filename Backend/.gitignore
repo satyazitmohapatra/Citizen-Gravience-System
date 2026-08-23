@@ -5,4 +5,4 @@ civic.db
 instance/
 Civicissueproject\static\uploads
 uploads/
-
+.env
