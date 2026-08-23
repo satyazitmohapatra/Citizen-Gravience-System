@@ -40,7 +40,7 @@ app = Flask(
     static_folder=STATIC_DIR,
     static_url_path="/static",
 )
-app.secret_key = "supersecretkey"
+app.secret_key = os.environ["SECRET_KEY"]
 app.config['PER_PAGE'] = 10
 
 chatbot_bp = Blueprint('chatbot_bp', __name__)
