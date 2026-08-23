@@ -6,9 +6,10 @@ from datetime import datetime
 import pandas as pd
 
 # --- Constants ---
-DB_NAME = "civic.db"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
+DB_NAME = os.path.join(BASE_DIR, "civic.db")
+UPLOAD_FOLDER = os.path.join(PROJECT_ROOT, "Frontend", "static", "uploads")
 
 
 # --- Main Database Connection Function ---

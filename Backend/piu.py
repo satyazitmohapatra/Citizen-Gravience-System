@@ -9,9 +9,10 @@ import matplotlib.pyplot as plt
 # Database Path (absolute)
 # -------------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_NAME = os.path.abspath(os.path.join(BASE_DIR, "..", "civic.db"))
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
+DB_NAME = os.path.join(BASE_DIR, "civic.db")
+CHART_DIR = os.path.join(PROJECT_ROOT, "Frontend", "static", "admin_charts")
 
-print("🔎 Using DB file:", DB_NAME)
 
 
 # -------------------------
@@ -74,7 +75,7 @@ def generate_charts():
     plt.figure(figsize=(6, 4))
     plt.bar(statuses, counts)
     plt.title("Complaints by Status")
-    path = os.path.join(BASE_DIR, "static", "admin_charts", "status_bar.png")
+    path = os.path.join(CHART_DIR, "status_bar.png")
     plt.savefig(path)
     plt.close()
     charts["status_bar"] = "admin_charts/status_bar.png"
@@ -170,7 +171,7 @@ def generate_odisha_heatmap():
     ).add_to(m)
 
     # Save
-    out_path = os.path.join(BASE_DIR, "static", "admin_charts", "odisha_heatmap.html")
+    out_path = os.path.join(CHART_DIR, "odisha_heatmap.html")
     m.save(out_path)
     print(f"✅ Heatmap with tooltips saved at {out_path}")
     return "admin_charts/odisha_heatmap.html"

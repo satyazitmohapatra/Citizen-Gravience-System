@@ -28,18 +28,28 @@ from database import (get_all_complaints, get_complaint_by_id, get_db_connection
 from piu import generate_odisha_heatmap
 
 # ==================== APP SETUP ====================
-app = Flask(__name__)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
+FRONTEND_DIR = os.path.join(PROJECT_ROOT, "Frontend")
+STATIC_DIR = os.path.join(FRONTEND_DIR, "static")
+TEMPLATES_DIR = os.path.join(FRONTEND_DIR, "templates")
+
+app = Flask(
+    __name__,
+    template_folder=TEMPLATES_DIR,
+    static_folder=STATIC_DIR,
+    static_url_path="/static",
+)
 app.secret_key = "supersecretkey"
 app.config['PER_PAGE'] = 10
 
 chatbot_bp = Blueprint('chatbot_bp', __name__)
 
 # --- File Upload Config ---
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")
-ADMIN_PROOF_FOLDER = os.path.join(BASE_DIR, "static", "admin_proofs")
-CHART_FOLDER = os.path.join(BASE_DIR, "static", "admin_charts")
-PROFILE_PHOTOS_FOLDER = os.path.join(BASE_DIR, "static", "profile_photos") # NEW
+UPLOAD_FOLDER = os.path.join(STATIC_DIR, "uploads")
+ADMIN_PROOF_FOLDER = os.path.join(STATIC_DIR, "admin_proofs")
+CHART_FOLDER = os.path.join(STATIC_DIR, "admin_charts")
+PROFILE_PHOTOS_FOLDER = os.path.join(STATIC_DIR, "profile_photos") # NEW
 
 for d in (UPLOAD_FOLDER, ADMIN_PROOF_FOLDER, CHART_FOLDER, PROFILE_PHOTOS_FOLDER): # NEW
     os.makedirs(d, exist_ok=True)
