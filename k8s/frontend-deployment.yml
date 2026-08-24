@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+
+kind: Deployment
+
+metadata:
+  name: frontend-deployment
+  namespace: citizen-grievance
+
+spec:
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: frontend
+
+  template:
+    metadata:
+      name: frontend-pod
+      namespace: citizen-grievance
+      labels:
+        app: frontend
+
+    spec:
+      containers:
+        - name: citizen-frontend
+
+          image: satyazitmohapatra/citizen-grievance-frontend:latest
+
+          ports:
+            - containerPort: 80

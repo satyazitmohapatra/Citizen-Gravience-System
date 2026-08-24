@@ -29,7 +29,7 @@ def main() -> None:
     ini_path = ROOT_DIR / "alembic.ini"
     alembic_cfg = Config(str(ini_path))
     alembic_cfg.set_main_option("script_location", str(ROOT_DIR / "migrations"))
-    raw_url = os.getenv("DATABASE_URL")
+    raw_url = os.getenv("DATABASE_URL") or "sqlite:///civic.db"
     database_url = normalize_database_url(raw_url)
     if database_url:
         alembic_cfg.set_main_option("sqlalchemy.url", database_url)

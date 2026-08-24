@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+
+kind: Deployment
+
+metadata:
+  name: backend-deployment
+  namespace: citizen-grievance
+
+spec:
+  replicas: 1
+
+  selector:
+    matchLabels:
+      app: backend
+
+  template:
+    metadata:
+      name: backend-pod
+      namespace: citizen-grievance
+
+      labels:
+        app: backend
+
+    spec:
+      containers:
+
+        - name: citizen-backend
+
+          image: satyazitmohapatra/citizen-grievance-backend:latest
+
+          ports:
+            - containerPort: 8000
+
+          env:
+
+            - name: DATABASE_URL
+              value: "postgresql+psycopg://postgres:kunal1234@postgresql:5432/citizen_grievance"
+
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secret
+                  key: secret-key
+
+            - name: PORT
+              value: "8000"
